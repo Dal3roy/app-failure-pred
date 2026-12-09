@@ -19,6 +19,7 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import GradientBoostingClassifier
 from sklearn.metrics import roc_auc_score, average_precision_score
+from features import parse_mem, LABEL_MAP, engineer
 
 BLUE, ORANGE, GREY, GREEN = "#2B5C8A", "#D9822B", "#8A8F98", "#3C8D5A"
 plt.rcParams.update({"font.size": 13, "axes.spines.top": False, "axes.spines.right": False,
@@ -42,24 +43,16 @@ df["job_id"] = "jobID" + df["job_id"].str.extract(r"(\d+)")[0]
 assert df["job_id"].notna().all()
 
 # A2. memory: text with units -> numeric GB ---------------------------------------
-def parse_mem(v):
-    if pd.isna(v):
-        return np.nan
-    m = re.fullmatch(r"\s*([\d,]*\.?\d+)\s*(gb|mb)?\s*", str(v).lower())
-    if not m:
-        return np.nan
-    x = float(m.group(1).replace(",", ""))
-    return x / 1024 if m.group(2) == "mb" else x
 log["memory_text_values"] = int(raw["memory_GB"].str.contains(r"[A-Za-z]", na=False).sum())
 df["memory_GB"] = df["memory_GB"].map(parse_mem)
 for c in LOGC:
     df[c] = pd.to_numeric(df[c], errors="coerce")
 
+
 # A3. target label: many spellings -> 0/1; missing label rows cannot be imputed ----------
-lab = {"1": 1, "1.0": 1, "yes": 1, "true": 1, "failed": 1, "0": 0, "0.0": 0, "no": 0, "false": 0, "ok": 0}
 log["label_variants_before"] = int(raw["failed"].dropna().nunique())
 log["label_nonbinary_spellings"] = int((~raw["failed"].dropna().isin(["0", "1"])).sum())
-df["failed"] = df["failed"].str.strip().str.lower().map(lab)
+df["failed"] = df["failed"].str.strip().str.lower().map(LABEL_MAP)
 log["label_unmapped"] = int(df["failed"].isna().sum() - raw["failed"].isna().sum())
 
 # A4. duplicates (after ids/types are canonical, so near-duplicates become visible) ------
@@ -112,18 +105,8 @@ for x in (train, test):
 lm = np.log10(train["memory_GB"]); q1, q3 = lm.quantile([.25, .75])
 fence_log = q3 + 1.5 * (q3 - q1); log["memory_fence_GB"] = round(float(10 ** fence_log), 1)
 
-def engineer(x):
-    x = x.copy()
-    x["log10_memory"] = np.log10(x["memory_GB"])
-    x["is_high_memory"] = (x["log10_memory"] > fence_log).astype(int)          # kept, not removed: real large jobs
-    x["nfs_active"] = (x["NFS_IO_log10_MBps"] > -3.0).astype(int)              # -3.0 is a detection floor
-    loc, nfs = 10 ** x["local_IO_log10_MBps"], 10 ** x["NFS_IO_log10_MBps"]
-    x["io_total_log10"] = np.log10(loc + nfs)
-    x["local_io_share"] = loc / (loc + nfs)
-    x["net_per_gb_log10"] = x["network_log10_MBps"] - x["log10_memory"]
-    return x
 
-train, test = engineer(train), engineer(test)
+train, test = engineer(train, fence_log), engineer(test, fence_log)
 log["pct_high_memory_train"] = round(100 * train.is_high_memory.mean(), 2)
 log["fail_rate_high_memory"] = round(float(train.loc[train.is_high_memory == 1, "failed"].mean()), 4)
 log["fail_rate_nfs_active"] = round(float(train.loc[train.nfs_active == 1, "failed"].mean()), 4)
@@ -144,6 +127,7 @@ def finish(x):
 Xtr, Xte = finish(train), finish(test)
 Xtr.to_csv("data/train_processed.csv", index=False); Xte.to_csv("data/test_processed.csv", index=False)
 joblib.dump({"imputer": imp, "scaler": sc, "fence_log": fence_log, "cont": cont, "bin": binf}, "data/preprocessor.joblib")
+joblib.dump({"imputer": imp, "scaler": sc, "fence_log": fence_log, "cont": cont, "bin": binf}, "models/preprocessor.joblib")
 log["n_features_final"] = len(cont) + len(binf)
 log["remaining_nans"] = int(Xtr.isna().sum().sum() + Xte.isna().sum().sum())
 log["dropped_cols"] = ["job_id (identifier)", "memory_GB (replaced by log10_memory)"]

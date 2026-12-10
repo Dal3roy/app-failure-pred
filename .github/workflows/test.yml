@@ -1,5 +1,10 @@
-name: tests
-on: [push, pull_request]
+name: ci-cd
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -7,6 +12,51 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
-      - run: pip install pandas scikit-learn pytest flask joblib
-      - run: pytest -q
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements-serve.txt pytest
+      - name: Run unit, integration and end-to-end tests
+        run: python -m pytest -q
+
+  docker:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build -t job-failure-api:${{ github.sha }} .
+
+      - name: Start container
+        run: docker run -d --name job-api -p 8000:8000 job-failure-api:${{ github.sha }}
+
+      - name: Smoke test the running container
+        run: |
+          for i in $(seq 1 20); do
+            curl -sf http://localhost:8000/health && break
+            sleep 2
+          done
+          curl -sf http://localhost:8000/health
+          curl -sf -X POST http://localhost:8000/predict \
+            -H "Content-Type: application/json" \
+            -d '{"memory_GB":16,"network_log10_MBps":1.2,"local_IO_log10_MBps":-0.3,"NFS_IO_log10_MBps":-3.0}' | grep failure_probability
+
+      - name: Show container logs if anything failed
+        if: failure()
+        run: docker logs job-api
+
+      - name: Log in to GitHub Container Registry
+        if: github.ref == 'refs/heads/main'
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Push image
+        if: github.ref == 'refs/heads/main'
+        run: |
+          IMAGE=ghcr.io/$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')/job-failure-api
+          docker tag job-failure-api:${{ github.sha }} $IMAGE:${{ github.sha }}
+          docker tag job-failure-api:${{ github.sha }} $IMAGE:latest
+          docker push $IMAGE:${{ github.sha }}
+          docker push $IMAGE:latest

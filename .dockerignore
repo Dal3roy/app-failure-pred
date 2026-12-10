@@ -1,0 +1,10 @@
+.venv/
+data/
+mlruns/
+config.json
+.env
+.git/
+tests/
+figures/
+__pycache__/
+*.pyc

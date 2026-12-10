@@ -31,7 +31,7 @@ X_test, y_test = test.drop(columns="failed"), test["failed"]
 if args.model == "logreg":
     model = LogisticRegression(max_iter=1000, class_weight="balanced")
 else:
-    model = GradientBoostingClassifier(random_state=0)
+    model = GradientBoostingClassifier(random_state=43)
 
 with mlflow.start_run(run_name=f"{args.model}-data-v{args.data_version}"):
     mlflow.log_params({"model": args.model, "data_version": args.data_version,
